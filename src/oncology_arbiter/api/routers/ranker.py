@@ -76,6 +76,18 @@ class Ranker8DScoreRequest(BaseModel):
     APM_intact: bool | None = None
     b2m_truncating_lof: bool | None = None
 
+    cms: str | None = None
+    cms_label: str | None = None
+    fap_high: bool | None = None
+    lrrc15_high: bool | None = None
+    z_fap: float | None = None
+    z_FAP: float | None = None
+    z_tgfb1: float | None = None
+    z_TGFB1: float | None = None
+    z_lrrc15: float | None = None
+    z_LRRC15: float | None = None
+    trial_menu: str | None = None
+
     eligibility: float | None = None
     apply_gate: bool | None = None
     use_axis_mask_for_ranking: bool | None = None

@@ -367,3 +367,44 @@ def test_fastapi_crc_stc1010_score_endpoint_and_422_fail_closed(client: TestClie
     assert detail_dom["error"] == "missing_required_inputs"
     assert "D3_effector" in detail_dom["missing"]
     assert "D6_CMS1like" in detail_dom["missing"]
+
+    # 6. CMS4 Gate-2 Hot patient on POST /v1/crc/stc1010/score -> cms4_stromal_bunker_warning=True,
+    #    blocks un-primed Stratum 1, upgrades to Stratum 3 co-targeting mandate, and supports trial_menu='expanded'
+    resp_cms4_bunker = client.post(
+        "/v1/crc/stc1010/score",
+        json={
+            "reference": "TCGA",
+            "mss": True,
+            "cms": "CMS4",
+            "z_FAP": 1.34,
+            "z_LRRC15": 1.06,
+            "trial_menu": "expanded",
+            "D1_trafficking": 0.55,
+            "D2_presentation": 0.40,
+            "D3_effector": 0.35,
+            "D4_triad": 0.30,
+            "D5_myeloid": 0.25,
+            "D6_CMS1like": 0.45,
+            "APM_intact": True,
+            "z_CXCL10": 0.90,
+        },
+    )
+    assert resp_cms4_bunker.status_code == 200, resp_cms4_bunker.text
+    b_bunker = resp_cms4_bunker.json()
+    assert b_bunker["cms4_stromal_bunker_warning"] is True
+    assert (
+        b_bunker["break_crc001_regimen_plan"]["primary_stratum"]
+        == STRATUM_3_BEVACIZUMAB_AND_CY_MANDATE
+    )
+    assert (
+        "CMS4_STROMAL_BUNKER_CO_TARGET_GATE"
+        in b_bunker["break_crc001_regimen_plan"]["flags"]
+    )
+    assert any(
+        "Defactinib/Dasatinib" in m and "Botensilimab" in m
+        for m in b_bunker["break_crc001_regimen_plan"]["regimen_mandates"]
+    )
+    assert b_bunker["pathway_8d"]["trial_menu"] == "expanded_12"
+    assert len(b_bunker["pathway_8d"]["ranked_trials"]) == 12
+    assert b_bunker["pathway_8d"]["top_trial"] == "STC_1010"
+

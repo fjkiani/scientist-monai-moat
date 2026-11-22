@@ -737,6 +737,235 @@ def test_evaluate_brm_gbm_two_door_arbiter_door1_door2_myeloid_and_nanocarrier_l
     assert any(c["drug_name"] == "Venetoclax" for c in arb["contraindicated_drugs"])
     assert any(c["drug_name"] == "AZD5991" for c in arb["contraindicated_drugs"])
     assert U6_CLOSURE_VERDICT["claim_id"] == "U6"
+    assert (
+        U6_CLOSURE_VERDICT["contract_sha256"]
+        == "0e9ae5a65939ab4921d5965c769517389d17fca7e49f5522f3a13b588e4c9ffd"
+    )
+    assert (
+        U6_CLOSURE_VERDICT["gbm_cns_two_door_rescue"]["GDSC2_GBM_H_clean_Dasatinib"][
+            "ic50_fold_reduction"
+        ]
+        == 14.52
+    )
+
+
+def test_cms4_stromal_bunker_gate_and_expanded_12_trial_menu(client: TestClient) -> None:
+    """Test 9: CMS4_STROMAL_BUNKER_CO_TARGET_GATE + Expanded 12-trial menu eliminating N0147 dumpster."""
+    # 1. Gate-2 Hot CMS4 patient -> STC_1010 #1 WITH cms4_stromal_bunker_warning=True & co-targeting mandate
+    resp_cms4_hot = client.post(
+        "/v1/ranker/8d/score",
+        json={
+            "domain": "crc",
+            "mode": "iii_c",
+            "cms": "CMS4",
+            "z_fap": 1.35,
+            "z_lrrc15": 1.10,
+            "trial_menu": "expanded",
+            "clinical_features": {
+                "tmb": 3.3,
+                "hrd": "HRD-Intermediate",
+                "fga": 0.2671,
+                "aneuploidy": 14.0,
+                "kras_mut": True,
+                "gate2_immune_hot": True,
+                "gate2_z": 0.45,
+                "mss": True,
+            },
+        },
+    )
+    assert resp_cms4_hot.status_code == 200, resp_cms4_hot.text
+    b_cms4 = resp_cms4_hot.json()
+    assert b_cms4["trial_menu"] == "expanded_12"
+    assert len(b_cms4["rankings"]) == 12
+    assert b_cms4["top_trial"] == "STC_1010"
+    assert b_cms4["cms4_stromal_bunker_warning"] is True
+    gate_obj = b_cms4["cms4_stromal_bunker_co_target_gate"]
+    assert gate_obj["gate_id"] == "CMS4_STROMAL_BUNKER_CO_TARGET_GATE"
+    assert gate_obj["cms4_stromal_bunker_warning"] is True
+    assert gate_obj["unprimed_vaccine_folfox_alone_allowed"] is False
+    assert "Bevacizumab" in gate_obj["regimen_directive"]
+    assert "Defactinib/Dasatinib" in gate_obj["regimen_directive"]
+    assert "Botensilimab" in gate_obj["regimen_directive"]
+    assert any(
+        "CMS4_STROMAL_BUNKER_CO_TARGET_GATE" in reason
+        for reason in b_cms4["rankings"][0]["reasons"]
+    )
+
+    # 2. Clean CMS2 Gate-2 Hot patient -> cms4_stromal_bunker_warning=False
+    resp_cms2_hot = client.post(
+        "/v1/ranker/8d/score",
+        json={
+            "domain": "crc",
+            "mode": "iii_c",
+            "cms": "CMS2",
+            "z_fap": -0.20,
+            "z_lrrc15": -0.15,
+            "trial_menu": "expanded",
+            "clinical_features": {
+                "tmb": 3.3,
+                "hrd": "HRD-Intermediate",
+                "fga": 0.2671,
+                "aneuploidy": 14.0,
+                "kras_mut": False,
+                "gate2_immune_hot": True,
+                "gate2_z": 0.45,
+                "mss": True,
+            },
+        },
+    )
+    assert resp_cms2_hot.status_code == 200, resp_cms2_hot.text
+    b_cms2 = resp_cms2_hot.json()
+    assert b_cms2["cms4_stromal_bunker_warning"] is False
+
+    # 3. Gate-2 Cold KRAS-mut MSS CRC under trial_menu='expanded' -> DARAXONRASIB_NCT06445062 #1, N0147 gated 0.0
+    resp_cold_ras = client.post(
+        "/v1/ranker/8d/score",
+        json={
+            "domain": "crc",
+            "mode": "iii_c",
+            "trial_menu": "expanded",
+            "clinical_features": {
+                "tmb": 3.3,
+                "hrd": "HRD-Intermediate",
+                "fga": 0.20,
+                "aneuploidy": 10.0,
+                "kras_mut": True,
+                "gate2_immune_hot": False,
+                "gate2_z": -0.60,
+                "mss": True,
+            },
+        },
+    )
+    assert resp_cold_ras.status_code == 200, resp_cold_ras.text
+    b_cold_ras = resp_cold_ras.json()
+    assert b_cold_ras["top_trial"] == "DARAXONRASIB_NCT06445062"
+    assert b_cold_ras["atr_ddr_secondary_eligible"] is True
+    n0147_row = next(r for r in b_cold_ras["rankings"] if r["trial_id"] == "N0147")
+    assert n0147_row["trial_gate_G"] == 0.0
+
+    # 4. Gate-2 Cold BRAF-V600E MSS CRC under trial_menu='expanded' -> BREAKWATER_NCT04607421 #1
+    resp_cold_braf = client.post(
+        "/v1/ranker/8d/score",
+        json={
+            "domain": "crc",
+            "mode": "iii_c",
+            "trial_menu": "expanded",
+            "clinical_features": {
+                "tmb": 3.3,
+                "hrd": "HRD-Low",
+                "fga": 0.15,
+                "aneuploidy": 6.0,
+                "braf_mut": True,
+                "gate2_immune_hot": False,
+                "gate2_z": -0.60,
+                "mss": True,
+            },
+        },
+    )
+    assert resp_cold_braf.status_code == 200, resp_cold_braf.text
+    assert resp_cold_braf.json()["top_trial"] == "BREAKWATER_NCT04607421"
+
+    # 5. Gate-2 Cold HRD-High / high-RSS MSS CRC under trial_menu='expanded' -> ATR_DDR_CERALASERTIB_APR1051 #1
+    resp_cold_atr = client.post(
+        "/v1/ranker/8d/score",
+        json={
+            "domain": "crc",
+            "mode": "iii_c",
+            "trial_menu": "expanded",
+            "clinical_features": {
+                "tmb": 3.3,
+                "hrd": "HRD-High",
+                "fga": 0.45,
+                "aneuploidy": 20.0,
+                "kras_mut": True,
+                "gate2_immune_hot": False,
+                "gate2_z": -0.60,
+                "mss": True,
+            },
+        },
+    )
+    assert resp_cold_atr.status_code == 200, resp_cold_atr.text
+    assert resp_cold_atr.json()["top_trial"] == "ATR_DDR_CERALASERTIB_APR1051"
+
+    # 6. Gate-2 Cold Triple-WT low-efflux MSS CRC under trial_menu='expanded' -> SGN_CEACAM5C_NCT06131840 #1
+    resp_cold_wt = client.post(
+        "/v1/ranker/8d/score",
+        json={
+            "domain": "crc",
+            "mode": "iii_c",
+            "trial_menu": "expanded",
+            "clinical_features": {
+                "tmb": 2.5,
+                "hrd": "HRD-Low",
+                "fga": 0.10,
+                "aneuploidy": 5.0,
+                "kras_mut": False,
+                "nras_mut": False,
+                "braf_mut": False,
+                "gate2_immune_hot": False,
+                "gate2_z": -0.60,
+                "mss": True,
+            },
+        },
+    )
+    assert resp_cold_wt.status_code == 200, resp_cold_wt.text
+    assert resp_cold_wt.json()["top_trial"] == "SGN_CEACAM5C_NCT06131840"
+
+    # 7. Full 485-patient TCGA-COADREAD MSS cohort verification under trial_menu='expanded'
+    from collections import Counter
+    from oncology_arbiter.arbiter.pathway_8d_ranker import score_pathway_8d_case
+
+    cohort = load_tcga_coadread_mss_485_cohort()
+    all_485_top = Counter()
+    cold_327_top = Counter()
+    cold_secondary_atr = 0
+    for row in cohort:
+        scored_row = score_pathway_8d_case(
+            {
+                "domain": "crc",
+                "mode": "iii_c",
+                "trial_menu": "expanded",
+                "clinical_features": {
+                    "tmb": row["tmb"],
+                    "hrd": row["hrd_proxy"],
+                    "brca_somatic": row["brca_somatic"],
+                    "fga": row["fraction_genome_altered"],
+                    "aneuploidy": row["aneuploidy_score"],
+                    "kras_mut": row["kras_mut"],
+                    "nras_mut": row["nras_mut"],
+                    "braf_mut": row["braf_mut"],
+                    "gate2_immune_hot": row["gate2_immune_hot"],
+                    "gate2_z": row["gate2_z"],
+                    "mss": True,
+                },
+            }
+        )
+        all_485_top[scored_row["top_trial"]] += 1
+        if row["is_non_pole_tmb_lt_10"] and not row["gate2_immune_hot"]:
+            cold_327_top[scored_row["top_trial"]] += 1
+            if scored_row["atr_ddr_secondary_eligible"]:
+                cold_secondary_atr += 1
+
+    assert all_485_top["N0147"] == 0
+    assert cold_327_top["N0147"] == 0
+    assert cold_secondary_atr == 227
+    assert all_485_top == {
+        "STC_1010": 156,
+        "DARAXONRASIB_NCT06445062": 117,
+        "ATR_DDR_CERALASERTIB_APR1051": 89,
+        "SGN_CEACAM5C_NCT06131840": 81,
+        "PRIME": 32,
+        "BREAKWATER_NCT04607421": 10,
+    }
+    assert cold_327_top == {
+        "DARAXONRASIB_NCT06445062": 115,
+        "ATR_DDR_CERALASERTIB_APR1051": 89,
+        "SGN_CEACAM5C_NCT06131840": 81,
+        "PRIME": 32,
+        "BREAKWATER_NCT04607421": 10,
+    }
+
+
 
 
 

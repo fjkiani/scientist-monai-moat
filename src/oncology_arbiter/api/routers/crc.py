@@ -64,11 +64,23 @@ class CrcStc1010ScoreRequest(BaseModel):
     aacr_a065_positive: bool | None = None
 
     z_FAP: float | None = None
+    z_fap: float | None = None
+    z_TGFB1: float | None = None
+    z_tgfb1: float | None = None
+    z_LRRC15: float | None = None
+    z_lrrc15: float | None = None
     z_CXCL10: float | None = None
     z_TAP1: float | None = None
     z_TAP2: float | None = None
     z_PSMB8: float | None = None
     z_B2M: float | None = None
+
+    cms: str | None = None
+    cms_label: str | None = None
+    fap_high: bool = False
+    tgfb_high: bool = False
+    lrrc15_high: bool = False
+    trial_menu: Literal["legacy", "legacy_8", "expanded", "expanded_12", "full"] = "legacy_8"
 
     # Somatic & clinical context for 8D PATH A and 4-stratum regimen plan
     kras_mut: bool = False

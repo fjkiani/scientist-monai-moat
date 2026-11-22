@@ -20,16 +20,19 @@ Every output enforces ``ruo: True`` and
 from __future__ import annotations
 
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Mapping
 
 from oncology_arbiter.arbiter.pathway_8d_ranker import (
+    CMS4_STROMAL_BUNKER_CO_TARGET_GATE,
+    CRC_EXPANDED_TRIAL_VECTORS_8D,
     CRC_TRIAL_VECTORS_8D,
     ContraindicationContext,
     TCGA_CRC_ANEUPLOIDY_MEDIAN,
     TCGA_CRC_FGA_MEDIAN,
     TCGA_CRC_TMB_MEDIAN,
     build_crc_patient_vector_8d,
+    evaluate_cms4_stromal_bunker_co_target_gate,
     rank_trials_path_a,
 )
 from oncology_arbiter.crc.stc1010_standalone_v2 import (
@@ -147,6 +150,7 @@ def _compute_from_gene_z(
         "STC1010_Readiness_Score": sum(dz) / 6.0,
         "APM_intact": apm,
         "z_FAP": z["FAP"],
+        "z_TGFB1": z["TGFB1"],
         "z_CXCL10": z["CXCL10"],
         "z_TAP1": z["TAP1"],
         "z_TAP2": z["TAP2"],
@@ -187,6 +191,7 @@ def _resolve_domain_and_module_scores(
         scored.update(
             {
                 "z_FAP": z_map["FAP"],
+                "z_TGFB1": z_map["TGFB1"],
                 "z_CXCL10": z_map["CXCL10"],
                 "z_TAP1": z_map["TAP1"],
                 "z_TAP2": z_map["TAP2"],
@@ -328,8 +333,13 @@ def _resolve_domain_and_module_scores(
         apm_intact = bool(raw_tuple[1] >= apm_cut[0])
 
     z_fap = (
-        _as_finite_float(src["z_FAP"], "z_FAP")
-        if src.get("z_FAP") is not None
+        _as_finite_float(src.get("z_FAP", src.get("z_fap")), "z_FAP")
+        if src.get("z_FAP", src.get("z_fap")) is not None
+        else None
+    )
+    z_tgfb1 = (
+        _as_finite_float(src.get("z_TGFB1", src.get("z_tgfb1")), "z_TGFB1")
+        if src.get("z_TGFB1", src.get("z_tgfb1")) is not None
         else None
     )
     z_cxcl10 = (
@@ -410,6 +420,7 @@ def _resolve_domain_and_module_scores(
         if mss
         else False,
         "z_FAP": z_fap,
+        "z_TGFB1": z_tgfb1,
         "z_CXCL10": z_cxcl10,
         "z_TAP1": z_tap1,
         "z_TAP2": z_tap2,
@@ -426,6 +437,11 @@ def _evaluate_4_stratum_break_crc001_plan(
     liver_metastasis: bool,
     b2m_truncating_lof: bool,
     kras_g12d: bool,
+    cms_label: str | None = None,
+    fap_high: bool = False,
+    tgfb_high: bool = False,
+    lrrc15_high: bool = False,
+    z_lrrc15: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate the deterministic 4-Stratum BreAK CRC-001 Regimen Engineering Plan."""
     q75_map = MSS_MODULE_QUANTILES[reference]["0.75"]
@@ -453,6 +469,18 @@ def _evaluate_4_stratum_break_crc001_plan(
         spp1_val is not None and float(spp1_val) > float(q75_map["SPP1_Core_Barrier"])
     )
 
+    cms4_bunker_gate = evaluate_cms4_stromal_bunker_co_target_gate(
+        gate2_immune_hot=bool(d1 > 0.0 or bool(scored.get("CMS1_Like_MSS"))),
+        cms_label=cms_label,
+        fap_high=fap_high,
+        tgfb_barrier_high=bool(tgfb_high or tgfb_high_q75),
+        lrrc15_high=lrrc15_high,
+        z_fap=scored.get("z_FAP"),
+        z_tgfb1=scored.get("z_TGFB1"),
+        z_lrrc15=z_lrrc15,
+    )
+    cms4_bunker_warning = bool(cms4_bunker_gate["cms4_stromal_bunker_warning"])
+
     z_b2m = scored.get("z_B2M")
     b2m_expression_intact = (
         True
@@ -469,16 +497,20 @@ def _evaluate_4_stratum_break_crc001_plan(
         d1 > 0.0 and (not apm_intact or b2m_truncating_lof)
     )
     stratum_3_triggered = bool(
-        vegf_tox_high_q75 or treg_high_q75 or spp1_high_q75
+        vegf_tox_high_q75 or treg_high_q75 or spp1_high_q75 or cms4_bunker_warning
     )
     stratum_1_triggered = bool(
-        d1 > 0.0 and apm_intact and not stratum_4_triggered and not b2m_truncating_lof
+        d1 > 0.0
+        and apm_intact
+        and not stratum_4_triggered
+        and not b2m_truncating_lof
+        and not cms4_bunker_warning
     )
 
     # Primary stratum priority:
     # 1. If D1 <= 0 or TGFB > Q75 or liver_metastasis -> STRATUM_4_STROMAL_TGFB_AND_HEPATIC_CONVERSION
     # 2. Else if D1 > 0 and (not APM_Intact or B2M LOF) -> STRATUM_2_FOLFOX_TAP_PRIMING_LEAD_IN
-    # 3. Else if Stratum 3 barrier (VEGF_TOX > Q75 or Treg > Q75 or SPP1 > Q75) -> STRATUM_3_BEVACIZUMAB_AND_CY_MANDATE
+    # 3. Else if Stratum 3 barrier (VEGF_TOX > Q75 or Treg > Q75 or SPP1 > Q75 or CMS4_STROMAL_BUNKER) -> STRATUM_3_BEVACIZUMAB_AND_CY_MANDATE
     # 4. Else -> STRATUM_1_DIRECT_VACCINE_PERMISSIVE
     if stratum_4_triggered:
         primary_stratum = STRATUM_4_STROMAL_TGFB_AND_HEPATIC_CONVERSION
@@ -504,6 +536,8 @@ def _evaluate_4_stratum_break_crc001_plan(
         flags.append(B2M_LOSS_FLAG)
     if kras_g12d:
         flags.append(KRAS_G12D_CD47_FLAG)
+    if cms4_bunker_warning:
+        flags.append(CMS4_STROMAL_BUNKER_CO_TARGET_GATE)
     if bool(scored.get("AACR_A065_Positive_MSS")):
         flags.append("AACR_A065_LOW_FAP_HIGH_CXCL10_PERMISSIVE")
     if bool(scored.get("D1_Plus_D2_Permissive_MSS")):
@@ -531,9 +565,13 @@ def _evaluate_4_stratum_break_crc001_plan(
             reasons_s3.append("Treg_Load > Q75")
         if spp1_high_q75:
             reasons_s3.append("SPP1_Core_Barrier > Q75")
+        if cms4_bunker_warning:
+            reasons_s3.append("CMS4 / FAP / TGFB1 / LRRC15 stromal bunker")
         mandates.append(
             f"BEVACIZUMAB_AND_LOW_DOSE_CYCLOPHOSPHAMIDE_MANDATE ({', '.join(reasons_s3)}): Require Bevacizumab (anti-VEGF endothelial/TOX normalization) + low-dose metronomic Cyclophosphamide (FOXP3/IL2RA Treg depletion) + myeloid conditioning."
         )
+    if cms4_bunker_warning:
+        mandates.append(cms4_bunker_gate["regimen_directive"])
     if kras_g12d:
         mandates.append(
             f"{KRAS_G12D_CD47_FLAG}: TCGA/GSE39582 KRAS G12D MSS CRC exhibits significantly LOWER CD47 expression (TCGA raw Cliff's delta = -0.295, q = 0.0304; joint CD8+PTPRC residualized delta = -0.265, q = 0.0460); do not add empiric anti-CD47 blockade without direct tumor CD47 IHC/RNA confirmation."
@@ -566,11 +604,14 @@ def _evaluate_4_stratum_break_crc001_plan(
             "vegf_tox_exhaustion_gt_q75": vegf_tox_high_q75,
             "treg_load_gt_q75": treg_high_q75,
             "spp1_core_barrier_gt_q75": spp1_high_q75,
+            "cms4_stromal_bunker_warning": cms4_bunker_warning,
             "b2m_intact": b2m_intact,
             "b2m_truncating_lof": b2m_truncating_lof,
             "liver_metastasis": liver_metastasis,
             "kras_g12d": kras_g12d,
         },
+        "cms4_stromal_bunker_warning": cms4_bunker_warning,
+        "cms4_stromal_bunker_co_target_gate": cms4_bunker_gate,
         "flags": flags,
         "regimen_mandates": mandates,
     }
@@ -619,6 +660,19 @@ def score_stc1010_crc_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         else TCGA_CRC_FGA_MEDIAN
     )
     mapk_convention = str(payload.get("mapk_convention") or "f07")
+    cms_raw = payload.get("cms_label", payload.get("cms"))
+    cms_label = str(cms_raw).strip() if cms_raw is not None and str(cms_raw).strip() else None
+    fap_high = bool(payload.get("fap_high", False))
+    tgfb_high = bool(payload.get("tgfb_high", False))
+    lrrc15_high = bool(payload.get("lrrc15_high", False))
+    z_lrrc15_raw = payload.get("z_LRRC15", payload.get("z_lrrc15"))
+    z_lrrc15 = (
+        _as_finite_float(z_lrrc15_raw, "z_LRRC15")
+        if z_lrrc15_raw is not None
+        else None
+    )
+    trial_menu_raw = str(payload.get("trial_menu") or "legacy_8").strip().lower()
+    use_expanded_menu = trial_menu_raw in {"expanded", "expanded_12", "full"}
 
     regimen_plan = _evaluate_4_stratum_break_crc001_plan(
         scored,
@@ -626,6 +680,11 @@ def score_stc1010_crc_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         liver_metastasis=liver_metastasis,
         b2m_truncating_lof=b2m_truncating_lof,
         kras_g12d=kras_g12d,
+        cms_label=cms_label,
+        fap_high=fap_high,
+        tgfb_high=tgfb_high,
+        lrrc15_high=lrrc15_high,
+        z_lrrc15=z_lrrc15,
     )
 
     d1_val = float(scored["D1_trafficking"])
@@ -667,20 +726,48 @@ def score_stc1010_crc_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         braf_mut=braf_mut,
         mss=mss,
         liver_met=liver_metastasis,
-        tgfb_barrier_high=bool(regimen_plan["barrier_flags"]["tgfb_caf_barrier_gt_q75"]),
+        tgfb_barrier_high=bool(
+            tgfb_high or regimen_plan["barrier_flags"]["tgfb_caf_barrier_gt_q75"]
+        ),
         gate2_immune_hot=bool(d1_val > 0.0 and apm_intact),
         d1_trafficking=d1_val,
         apm_intact=apm_intact,
         b2m_truncating_lof=b2m_truncating_lof,
+        cms_label=cms_label,
+        fap_high=fap_high,
+        lrrc15_high=lrrc15_high,
+        z_fap=scored.get("z_FAP"),
+        z_tgfb1=scored.get("z_TGFB1"),
+        z_lrrc15=z_lrrc15,
+        p_ddr=float(patient_vector_8d[0]),
+        p_io=float(patient_vector_8d[5]),
+        p_efflux=float(patient_vector_8d[6]),
+        p_rss=float(patient_vector_8d[7]),
+        expanded_menu=use_expanded_menu,
     )
 
+    trial_registry = (
+        CRC_EXPANDED_TRIAL_VECTORS_8D if use_expanded_menu else CRC_TRIAL_VECTORS_8D
+    )
     ranked_trials = rank_trials_path_a(
         patient_vector_8d,
-        CRC_TRIAL_VECTORS_8D,
+        trial_registry,
         ctx=ctx,
         apply_gate=True,
         use_axis_mask_for_ranking=bool(payload.get("use_axis_mask_for_ranking", False)),
     )
+    expanded_ranked_trials = (
+        ranked_trials
+        if use_expanded_menu
+        else rank_trials_path_a(
+            patient_vector_8d,
+            CRC_EXPANDED_TRIAL_VECTORS_8D,
+            ctx=replace(ctx, expanded_menu=True),
+            apply_gate=True,
+            use_axis_mask_for_ranking=bool(payload.get("use_axis_mask_for_ranking", False)),
+        )
+    )
+    cms4_bunker_warning = bool(regimen_plan["cms4_stromal_bunker_warning"])
 
     return {
         "ruo": True,
@@ -692,6 +779,9 @@ def score_stc1010_crc_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         "reference": reference,
         "input_mode": scored["input_mode"],
         "mss": mss,
+        "cms_label": cms_label,
+        "cms4_stromal_bunker_warning": cms4_bunker_warning,
+        "cms4_stromal_bunker_co_target_gate": regimen_plan["cms4_stromal_bunker_co_target_gate"],
         "domains": {
             "D1_trafficking": d1_val,
             "D2_presentation": d2_val,
@@ -722,8 +812,10 @@ def score_stc1010_crc_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         },
         "pathway_8d": {
             "axes": ("ddr", "mapk", "pi3k", "vegf", "her2", "io", "efflux", "rss"),
+            "trial_menu": "expanded_12" if use_expanded_menu else "legacy_8",
             "patient_vector_8d": list(patient_vector_8d),
             "top_trial": ranked_trials[0].trial_id,
+            "expanded_top_trial": expanded_ranked_trials[0].trial_id,
             "stc1010_rank": next(
                 r.rank for r in ranked_trials if r.trial_id == "STC_1010"
             ),
@@ -731,6 +823,7 @@ def score_stc1010_crc_case(payload: Mapping[str, Any]) -> dict[str, Any]:
                 r.gated_fit for r in ranked_trials if r.trial_id == "STC_1010"
             ),
             "ranked_trials": [asdict(r) for r in ranked_trials],
+            "expanded_ranked_trials": [asdict(r) for r in expanded_ranked_trials],
         },
         "break_crc001_regimen_plan": regimen_plan,
         "locked_evidence_summary": {

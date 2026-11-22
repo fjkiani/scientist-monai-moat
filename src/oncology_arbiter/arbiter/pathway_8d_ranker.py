@@ -77,6 +77,23 @@ CRC_TRIAL_VECTORS_8D: dict[str, tuple[float, ...]] = {
     "VELOUR": (0.00, 0.00, 0.00, 0.80, 0.00, 0.00, 0.10, 0.00),        # ||t||_2 = sqrt(0.65)
 }
 
+# (a2) Expanded 12-Trial Metastatic MSS CRC Precision Menu (8D.v1)
+# Adds Daraxonrasib (NCT06445062), BREAKWATER (NCT04607421), SGN-CEACAM5C / PROCEADE
+# TOP1 ADC (NCT06131840 / NCT05464030), and ATR/WEE1 DDR Rescue (APR-1051 / Ceralasertib)
+# while hard-blocking failed/adjuvant Stage III trials (N0147, MOSAIC) in metastatic routing.
+CRC_EXPANDED_TRIAL_VECTORS_8D: dict[str, tuple[float, ...]] = {
+    **CRC_TRIAL_VECTORS_8D,
+    "DARAXONRASIB_NCT06445062": (0.10, 0.78, 0.20, 0.45, 0.00, 0.00, 0.15, 0.10),
+    "BREAKWATER_NCT04607421": (0.10, 0.82, 0.20, 0.35, 0.10, 0.00, 0.15, 0.10),
+    "SGN_CEACAM5C_NCT06131840": (0.45, 0.00, 0.25, 0.65, 0.05, 0.05, 0.05, 0.15),
+    "ATR_DDR_CERALASERTIB_APR1051": (0.72, 0.20, 0.15, 0.35, 0.00, 0.00, 0.10, 0.72),
+}
+
+CMS4_STROMAL_BUNKER_CO_TARGET_GATE = "CMS4_STROMAL_BUNKER_CO_TARGET_GATE"
+TCGA_CRC_FAP_Q75_Z = 0.704909
+TCGA_CRC_LRRC15_Q75_Z = 0.668198
+TCGA_CRC_TGFB1_Q75_Z = 0.680000
+
 # (b) 6 GBM Trial Classes (8D.v1 — 18/18 exact match on 8d_vector_run_results.json)
 GBM_TRIAL_VECTORS_8D: dict[str, tuple[float, ...]] = {
     "egfr_tkis_erlotinib": (0.0, 0.7, 0.5, 0.0, 0.3, 0.0, 0.6, 0.0),   # ||t||_2 = sqrt(1.19)
@@ -277,6 +294,17 @@ class ContraindicationContext:
     d1_trafficking: Optional[float] = None
     apm_intact: Optional[bool] = None
     b2m_truncating_lof: bool = False
+    cms_label: Optional[str] = None
+    fap_high: bool = False
+    lrrc15_high: bool = False
+    z_fap: Optional[float] = None
+    z_tgfb1: Optional[float] = None
+    z_lrrc15: Optional[float] = None
+    p_ddr: Optional[float] = None
+    p_io: Optional[float] = None
+    p_efflux: Optional[float] = None
+    p_rss: Optional[float] = None
+    expanded_menu: bool = False
 
     @property
     def ras_mut(self) -> bool:
@@ -291,6 +319,77 @@ class ContraindicationContext:
         return not self.ras_raf_mut
 
 
+def evaluate_cms4_stromal_bunker_co_target_gate(
+    *,
+    gate2_immune_hot: Optional[bool] = None,
+    p_io: Optional[float] = None,
+    cms_label: Optional[str] = None,
+    fap_high: bool = False,
+    tgfb_barrier_high: bool = False,
+    lrrc15_high: bool = False,
+    z_fap: Optional[float] = None,
+    z_tgfb1: Optional[float] = None,
+    z_lrrc15: Optional[float] = None,
+) -> dict[str, Any]:
+    """Evaluate CMS4_STROMAL_BUNKER_CO_TARGET_GATE for Gate-2 Hot MSS CRC patients.
+
+    In CheckMate 9X8, CMS4 MSS CRC failed un-primed immunotherapy despite elevated bulk
+    immune scores because bulk z_imm >= -0.0257 in CMS4 (31/51 = 60.78% of non-POLE CMS4;
+    31/146 = 21.23% of all Gate-2 Hot, 100% with FAP or LRRC15 > TCGA MSS Q75) reflects
+    peritumoral M2 macrophages and apCAF-generated FOXP3+ Tregs trapped in the TGF-b /
+    FAP / LRRC15 fibrotic stroma while cytotoxic CD8+ T-cells are excluded from the core.
+    """
+    is_hot = bool(gate2_immune_hot) or bool(p_io is not None and float(p_io) >= 0.50)
+    cms_norm = str(cms_label).strip().upper() if cms_label is not None and str(cms_label).strip() else None
+
+    triggers: list[str] = []
+    if cms_norm == "CMS4":
+        triggers.append("CMS4_MESENCHYMAL_SUBTYPE")
+    if fap_high:
+        triggers.append("FAP_HIGH_FLAG")
+    if z_fap is not None and float(z_fap) > TCGA_CRC_FAP_Q75_Z:
+        triggers.append(f"z_FAP>{TCGA_CRC_FAP_Q75_Z:.4f} (actual={float(z_fap):+.4f})")
+    if tgfb_barrier_high:
+        triggers.append("TGFB_BARRIER_HIGH_FLAG")
+    if z_tgfb1 is not None and float(z_tgfb1) > TCGA_CRC_TGFB1_Q75_Z:
+        triggers.append(f"z_TGFB1>{TCGA_CRC_TGFB1_Q75_Z:.4f} (actual={float(z_tgfb1):+.4f})")
+    if lrrc15_high:
+        triggers.append("LRRC15_HIGH_FLAG")
+    if z_lrrc15 is not None and float(z_lrrc15) > TCGA_CRC_LRRC15_Q75_Z:
+        triggers.append(f"z_LRRC15>{TCGA_CRC_LRRC15_Q75_Z:.4f} (actual={float(z_lrrc15):+.4f})")
+
+    bunker_warning = bool(is_hot and len(triggers) > 0)
+    co_targets = (
+        [
+            "Bevacizumab (VEGF/stromal vascular normalization)",
+            "FAK1i (Defactinib / Dasatinib focal-adhesion CAF bunker disruption)",
+            "Fc-enhanced anti-CTLA-4 Treg depletion (Botensilimab) or low-dose metronomic Cyclophosphamide",
+        ]
+        if bunker_warning
+        else []
+    )
+    return {
+        "gate_id": CMS4_STROMAL_BUNKER_CO_TARGET_GATE,
+        "cms4_stromal_bunker_warning": bunker_warning,
+        "triggered": bunker_warning,
+        "gate2_immune_hot": is_hot,
+        "cms_label": cms_norm,
+        "stromal_bunker_triggers": triggers,
+        "unprimed_vaccine_folfox_alone_allowed": not bunker_warning,
+        "required_stromal_myeloid_co_targets": co_targets,
+        "regimen_directive": (
+            "CMS4_STROMAL_BUNKER_CO_TARGET_GATE: Bulk Gate-2 immune-hot signal co-occurs with "
+            "CMS4 / FAP / TGFB1 / LRRC15 fibrotic stromal bunker (peritumoral M2 macrophages + "
+            "apCAF-generated FOXP3+ Tregs excluding CD8+ T-cells from tumor core, CheckMate 9X8 "
+            "failure mechanism). Do NOT administer un-primed STC-1010 + mFOLFOX6 alone; require "
+            "Stromal/Myeloid Co-Targeting (+ Bevacizumab [VEGF/stroma normalization] / FAK1i "
+            "[Defactinib/Dasatinib] / Fc-CTLA4 Treg depletion [Botensilimab])."
+            if bunker_warning
+            else "NO_CMS4_STROMAL_BUNKER_WARNING"
+        ),
+    }
+
+
 def _canonical_trial_key(trial_id: str) -> str:
     key = str(trial_id).strip()
     if key == "STC-1010":
@@ -299,6 +398,14 @@ def _canonical_trial_key(trial_id: str) -> str:
         return "QUILT_2_004"
     if key in {"CCTG CO.26", "CO.26"}:
         return "CO_26"
+    if key in {"DARAXONRASIB", "NCT06445062"}:
+        return "DARAXONRASIB_NCT06445062"
+    if key in {"BREAKWATER", "NCT04607421"}:
+        return "BREAKWATER_NCT04607421"
+    if key in {"SGN-CEACAM5C", "SGN_CEACAM5C", "CEACAM5_TOP1_ADC", "NCT06131840"}:
+        return "SGN_CEACAM5C_NCT06131840"
+    if key in {"ATR_DDR", "APR-1051", "NCT06896773", "NCT03462342"}:
+        return "ATR_DDR_CERALASERTIB_APR1051"
     return key
 
 
@@ -323,6 +430,26 @@ def evaluate_contraindication_gate(
     mask_g: list[float] = [1.0] * dim
     reasons: list[str] = []
 
+    is_hot_or_pole = bool(ctx.gate2_immune_hot) or bool(
+        ctx.p_io is not None and float(ctx.p_io) >= 0.50
+    )
+    high_ddr_or_rss = bool(
+        (ctx.p_ddr is not None and float(ctx.p_ddr) >= 0.35)
+        or (ctx.p_rss is not None and float(ctx.p_rss) >= 0.15)
+    )
+    low_efflux = bool(ctx.p_efflux is None or float(ctx.p_efflux) <= 0.15)
+    bunker_gate = evaluate_cms4_stromal_bunker_co_target_gate(
+        gate2_immune_hot=ctx.gate2_immune_hot,
+        p_io=ctx.p_io,
+        cms_label=ctx.cms_label,
+        fap_high=ctx.fap_high,
+        tgfb_barrier_high=ctx.tgfb_barrier_high,
+        lrrc15_high=ctx.lrrc15_high,
+        z_fap=ctx.z_fap,
+        z_tgfb1=ctx.z_tgfb1,
+        z_lrrc15=ctx.z_lrrc15,
+    )
+
     # 1. PACCE: anti-EGFR (panitumumab) + bevacizumab + chemo combination toxicity
     #    (Hecht JCO 2009, oxaliplatin cohort PFS HR=1.27, OS HR=1.43 — HARD_BLOCK)
     if key == "PACCE":
@@ -340,11 +467,22 @@ def evaluate_contraindication_gate(
             mask_g[1] = 0.0  # mapk
             reasons.append("DOWNSTREAM_RAS_RAF_MUTATION_BLOCKS_ANTI_EGFR")
 
-    # 3. N0147: adjuvant mFOLFOX6 +/- cetuximab — cetuximab MAPK component masked in RAS/RAF-mut
+    # 3. N0147: failed 2004 Stage III adjuvant mFOLFOX6 +/- cetuximab trial (Alberts JAMA 2012)
+    #    In expanded metastatic precision menu, hard-blocked so RAS-mut Cold patients are never
+    #    dumped into a failed Stage III adjuvant trial.
     elif key == "N0147":
+        if ctx.expanded_menu:
+            gate_G = 0.0
+            reasons.append("STAGE_III_ADJUVANT_CETUXIMAB_FUTILE_N0147_NOT_METASTATIC")
         if ctx.ras_raf_mut:
             mask_g[1] = 0.0  # mapk (cetuximab component masked; mFOLFOX6 efflux/vegf retained)
             reasons.append("CETUXIMAB_COMPONENT_MASKED_IN_RAS_RAF_MUT")
+
+    # 3b. MOSAIC: Stage II/III adjuvant FOLFOX4 (Andre NEJM 2004) — excluded in metastatic expanded menu
+    elif key == "MOSAIC":
+        if ctx.expanded_menu:
+            gate_G = 0.0
+            reasons.append("STAGE_III_ADJUVANT_FOLFOX4_MOSAIC_NOT_METASTATIC")
 
     # 4. egfr_tkis_erlotinib: upstream EGFR TKI bypassed by downstream KRAS/NRAS/BRAF or PTEN loss
     #    when EGFR itself is wild-type (8d_vector_run_results.json FALSE_POSITIVE governance note)
@@ -375,12 +513,60 @@ def evaluate_contraindication_gate(
             gate_G = 0.0
             mask_g[5] = 0.0  # io (MHC-I presentation abolished by B2M truncating LOF)
             reasons.append("B2M_STRUCTURAL_LOSS_ABOLISHES_MHC1_VACCINE_PRESENTATION")
+        elif ctx.expanded_menu and not is_hot_or_pole:
+            gate_G = 0.0
+            mask_g[5] = 0.0
+            reasons.append("GATE2_COLD_ROUTE_TO_PRECISION_NON_VACCINE_OR_STRATUM4_CONVERSION")
         elif ctx.d1_trafficking is not None and ctx.d1_trafficking <= 0.0:
             mask_g[5] = 0.0  # io axis masked when TGF-beta CAF barrier exceeds CXCR3 trafficking (D1 <= 0)
             reasons.append("D1_TRAFFICKING_NON_PERMISSIVE_STROMAL_BARRIER")
         elif ctx.apm_intact is False:
             mask_g[5] = 0.0  # io axis masked until FOLFOX TAP1/TAP2/PSMB8 priming lead-in
             reasons.append("APM_TAP_DEFICIENT_REQUIRES_FOLFOX_LEAD_IN")
+        if bunker_gate["cms4_stromal_bunker_warning"]:
+            reasons.append(
+                "CMS4_STROMAL_BUNKER_CO_TARGET_GATE: Require +Bevacizumab / FAK1i (Defactinib/Dasatinib) / Fc-CTLA4 Treg depletion (Botensilimab) — no un-primed vaccine+FOLFOX alone"
+            )
+
+    # 7. BREAKWATER (NCT04607421): Encorafenib + Cetuximab + mFOLFOX6 requires BRAF V600E
+    elif key == "BREAKWATER_NCT04607421":
+        if not ctx.braf_mut:
+            gate_G = 0.0
+            mask_g[1] = 0.0
+            reasons.append("REQUIRES_BRAF_V600E_MUTATION")
+
+    # 8. ATR_DDR (APR-1051 WEE1i NCT06896773 / Ceralasertib ATRi NCT03462342):
+    #    Primary #1 priority when high DDR/RS vulnerability (ddr >= 0.35 or rss >= 0.15) and BRAF-WT
+    elif key == "ATR_DDR_CERALASERTIB_APR1051":
+        if ctx.braf_mut:
+            gate_G = 0.0
+            reasons.append("BRAF_MUT_PRIORITIZE_BREAKWATER_ENCORAFENIB_CETUXIMAB")
+        elif not high_ddr_or_rss:
+            gate_G = 0.0
+            reasons.append("REQUIRES_PRIMARY_DDR_GE_0_35_OR_RSS_GE_0_15")
+
+    # 9. Daraxonrasib / RMC-6236 (NCT06445062): pan-RAS(ON) inhibitor requires KRAS/NRAS mut (BRAF-WT)
+    elif key == "DARAXONRASIB_NCT06445062":
+        if not ctx.ras_mut or ctx.braf_mut:
+            gate_G = 0.0
+            mask_g[1] = 0.0
+            reasons.append("REQUIRES_KRAS_OR_NRAS_MUTATION_BRAF_WT")
+        elif ctx.expanded_menu and (not is_hot_or_pole) and high_ddr_or_rss:
+            gate_G = 0.0
+            reasons.append("HIGH_REPLICATION_STRESS_PRIORITIZES_ATR_DDR_PRIMARY")
+
+    # 10. SGN-CEACAM5C / Precemtabart tovedotin (NCT06131840) / PROCEADE-CRC-01 (NCT05464030):
+    #     CEACAM5 TOP1 exatecan ADC prioritized in Cold Triple-WT low-efflux (efflux <= 0.15)
+    elif key == "SGN_CEACAM5C_NCT06131840":
+        if not ctx.triple_wt:
+            gate_G = 0.0
+            reasons.append("ONCOGENIC_RAS_OR_BRAF_PRIORITIZES_DIRECT_DRIVER_THERAPY")
+        elif not low_efflux:
+            gate_G = 0.0
+            reasons.append("HIGH_ANEUPLOIDY_EFFLUX_GT_0_15_PRIORITIZES_ANTI_EGFR_BACKBONE")
+        elif ctx.expanded_menu and (not is_hot_or_pole) and high_ddr_or_rss:
+            gate_G = 0.0
+            reasons.append("HIGH_REPLICATION_STRESS_PRIORITIZES_ATR_DDR_PRIMARY")
 
     return gate_G, tuple(mask_g), reasons
 
@@ -627,7 +813,26 @@ def evaluate_trial_path_a(
 ) -> TrialFitResult:
     """Evaluate a single trial against a patient vector under PATH A."""
     dim = len(trial_vector)
-    raw = fit_path_a(patient_vector, trial_vector)
+    key = _canonical_trial_key(trial_id)
+    eff_patient: Sequence[float] = patient_vector
+    if (
+        ctx is not None
+        and ctx.expanded_menu
+        and key in {"PRIME", "PEAK_FOLFIRI"}
+        and ctx.triple_wt
+        and len(patient_vector) == 8
+        and float(patient_vector[1]) == 0.0
+        and float(patient_vector[5]) < 0.50
+        and not bool(ctx.gate2_immune_hot)
+        and not (float(patient_vector[0]) >= 0.35 or float(patient_vector[7]) >= 0.15)
+        and float(patient_vector[6]) > 0.15
+    ):
+        # Cold Triple-WT non-DDR/non-low-efflux anti-EGFR targetability (WS5v2 WT mapk=0.70)
+        p_tmp = list(patient_vector)
+        p_tmp[1] = 0.70
+        eff_patient = tuple(p_tmp)
+
+    raw = fit_path_a(eff_patient, trial_vector)
     if ctx is not None and apply_gate:
         gate_G, mask_g, reasons = evaluate_contraindication_gate(trial_id, ctx, dim=dim)
     else:
@@ -635,7 +840,7 @@ def evaluate_trial_path_a(
         mask_g = tuple(1.0 for _ in range(dim))
         reasons = []
 
-    ax_masked = fit_axis_masked(patient_vector, trial_vector, mask_g)
+    ax_masked = fit_axis_masked(eff_patient, trial_vector, mask_g)
     gated = ax_masked if (use_axis_mask_for_ranking and gate_G > 0.0) else (gate_G * raw)
     combined = compute_combined_score(gated, eligibility=eligibility)
     contraindicated = bool(gate_G == 0.0 or any(m == 0.0 for m in mask_g))
@@ -970,6 +1175,17 @@ _CLINICAL_FEATURE_KEYS: frozenset[str] = frozenset(
         "myeloid_wall_high",
         "lrp1_cuff_sinking_high",
         "mmp2_cuff_high",
+        "cms",
+        "cms_label",
+        "fap_high",
+        "lrrc15_high",
+        "z_fap",
+        "z_FAP",
+        "z_tgfb1",
+        "z_TGFB1",
+        "z_lrrc15",
+        "z_LRRC15",
+        "trial_menu",
     }
 )
 
@@ -980,20 +1196,26 @@ _CLINICAL_FEATURE_KEYS: frozenset[str] = frozenset(
 
 U6_CLOSURE_VERDICT: dict[str, Any] = {
     "claim_id": "U6",
+    "contract_id": "brm_gbm_two_door_contract_v1",
+    "contract_sha256": "0e9ae5a65939ab4921d5965c769517389d17fca7e49f5522f3a13b588e4c9ffd",
     "formal_verdict": (
         "REPRODUCED_IN_NSCLC_FALSIFIED_FOR_SINGLE_GENE_ZEB1_IN_GBM_"
         "RESCUED_BY_TWO_DOOR_S_SEN_AND_H_CLEAN"
     ),
     "summary": (
         "caspro U6 (Delta = -0.72, FDR = 0.001) is REPRODUCED in NSCLC "
-        "(n=95: ZEB1 -> ITGAV rho = -0.6238, p = 1.45e-11, Tertile DeltaChronos = -0.7341, "
-        "Quartile DeltaChronos = -0.7650), FALSIFIED for single-gene ZEB1 in GBM "
-        "(n=45: rho = +0.0846, p = 0.5806, Tertile Delta = +0.0358), and RESCUED in GBM/CNS "
-        "by Two-Door S_sen & H_clean (GBM S_sen -> ITGAV rho = -0.3415, p = 0.0217, Delta = -0.3638; "
-        "GBM S_sen -> ITGB5 rho = -0.3657, p = 0.0135; GBM H_clean -> FERMT2 rho = -0.4839, "
-        "p = 0.00076, Delta = -0.6546; GBM H_clean -> PTK2 rho = -0.4094, p = 0.0052, Delta = -0.5382; "
-        "CNS H_clean -> ITGAV rho = -0.3594, p = 0.0011, q = 0.0056; "
-        "CNS H_clean -> ITGB5 rho = -0.3724, p = 0.0007, q = 0.0047)."
+        "(n=95: ZEB1 -> ITGAV rho = -0.6238, p = 1.45e-11, Tertile DeltaChronos = -0.7341 "
+        "[MWU P = 7.73e-8], Quartile DeltaChronos = -0.7650), FALSIFIED for single-gene ZEB1 "
+        "in GBM (n=45: rho = +0.0846, p = 0.5806, Tertile Delta = +0.0358) due to proneural "
+        "SOX2 <-> ZEB1 stemness confounding (GLASS n=123 rho = +0.6807, P = 8.07e-15), and "
+        "RESCUED in GBM/CNS by Two-Door S_sen & H_clean (GBM H_clean -> FERMT2 rho = -0.4839, "
+        "p = 0.00076, BH q = 0.0159, Delta = -0.6546; CNS H_clean -> FERMT2 rho = -0.4721, "
+        "p = 9.84e-6, BH q = 0.000207, Delta = -0.6989; CNS H_clean -> PTK2/FAK1 rho = -0.3875, "
+        "p = 0.00038, BH q = 0.004026; GBM H_clean -> PTK2/FAK1 rho = -0.4094, p = 0.00523; "
+        "CNS H_clean -> ITGB5 rho = -0.3724, BH q = 0.004695; CNS H_clean -> ITGAV rho = -0.3594, "
+        "BH q = 0.005569; GBM S_sen -> BCL2L1 rho = -0.5900, p = 1.99e-5, BH q = 0.000419; "
+        "GDSC2 GBM H_clean -> Dasatinib n=23: 14.52-fold lower IC50, Delta_LN_IC50 = -2.6756, "
+        "MWU p = 0.000155, BH q = 0.0130)."
     ),
     "nsclc_reproduction": {
         "n": 95,
@@ -1002,6 +1224,7 @@ U6_CLOSURE_VERDICT: dict[str, Any] = {
         "spearman_rho": -0.6238,
         "p_value": 1.45e-11,
         "tertile_delta_chronos": -0.7341,
+        "tertile_mwu_p_value": 7.73e-08,
         "quartile_delta_chronos": -0.7650,
     },
     "gbm_single_gene_zeb1_falsification": {
@@ -1011,14 +1234,32 @@ U6_CLOSURE_VERDICT: dict[str, Any] = {
         "spearman_rho": 0.0846,
         "p_value": 0.5806,
         "tertile_delta_chronos": 0.0358,
+        "glass_sox2_zeb1_confounding": {
+            "cohort": "GLASS_primary_recurrent_glioma",
+            "n": 123,
+            "spearman_rho": 0.6807,
+            "p_value": 8.07e-15,
+        },
     },
     "gbm_cns_two_door_rescue": {
         "GBM_S_sen_to_ITGAV": {"n": 45, "rho": -0.3415, "p_value": 0.0217, "delta": -0.3638},
         "GBM_S_sen_to_ITGB5": {"n": 45, "rho": -0.3657, "p_value": 0.0135, "delta": -0.3600},
-        "GBM_H_clean_to_FERMT2": {"n": 45, "rho": -0.4839, "p_value": 0.00076, "delta": -0.6546},
-        "GBM_H_clean_to_PTK2": {"n": 45, "rho": -0.4094, "p_value": 0.0052, "delta": -0.5382},
-        "CNS_H_clean_to_ITGAV": {"n": 80, "rho": -0.3594, "p_value": 0.0011, "q_value": 0.0056},
-        "CNS_H_clean_to_ITGB5": {"n": 80, "rho": -0.3724, "p_value": 0.0007, "q_value": 0.0047},
+        "GBM_S_sen_to_BCL2L1": {"n": 45, "rho": -0.5900, "p_value": 1.99e-05, "q_value": 0.000419, "delta": -0.4534},
+        "GBM_H_clean_to_FERMT2": {"n": 45, "rho": -0.4839, "p_value": 0.00076, "q_value": 0.0159, "delta": -0.6546},
+        "GBM_H_clean_to_PTK2": {"n": 45, "rho": -0.4094, "p_value": 0.00523, "delta": -0.5382},
+        "CNS_H_clean_to_FERMT2": {"n": 80, "rho": -0.4721, "p_value": 9.84e-06, "q_value": 0.000207, "delta": -0.6989},
+        "CNS_H_clean_to_PTK2": {"n": 80, "rho": -0.3875, "p_value": 0.000383, "q_value": 0.004026, "delta": -0.4085},
+        "CNS_H_clean_to_ITGAV": {"n": 80, "rho": -0.3594, "p_value": 0.0011, "q_value": 0.005569},
+        "CNS_H_clean_to_ITGB5": {"n": 80, "rho": -0.3724, "p_value": 0.0007, "q_value": 0.004695},
+        "GDSC2_GBM_H_clean_Dasatinib": {
+            "n": 23,
+            "ic50_fold_reduction": 14.52,
+            "delta_ln_ic50": -2.6756,
+            "rho_ln_ic50": -0.6571,
+            "mwu_p_value": 0.000155,
+            "spearman_p_value": 0.000658,
+            "q_value": 0.0130,
+        },
     },
 }
 
@@ -1696,9 +1937,64 @@ def score_pathway_8d_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         eff_features.get("hrd_proxy", eff_features.get("hrd"))
     )
 
+    cms_raw = eff_features.get("cms_label", eff_features.get("cms"))
+    cms_label: Optional[str] = None
+    if cms_raw is not None:
+        if not isinstance(cms_raw, str):
+            raise Pathway8DRankerInputError(["cms_label"], detail="cms_label must be a string.")
+        cms_label = cms_raw.strip() or None
+
+    fap_high_raw = eff_features.get("fap_high")
+    fap_high = _require_bool(fap_high_raw, "fap_high") if fap_high_raw is not None else False
+
+    lrrc15_high_raw = eff_features.get("lrrc15_high")
+    lrrc15_high = (
+        _require_bool(lrrc15_high_raw, "lrrc15_high") if lrrc15_high_raw is not None else False
+    )
+
+    z_fap_raw = eff_features.get("z_fap", eff_features.get("z_FAP"))
+    z_fap_val = _require_finite_float(z_fap_raw, "z_fap") if z_fap_raw is not None else None
+
+    z_tgfb1_raw = eff_features.get("z_tgfb1", eff_features.get("z_TGFB1"))
+    z_tgfb1_val = (
+        _require_finite_float(z_tgfb1_raw, "z_tgfb1") if z_tgfb1_raw is not None else None
+    )
+
+    z_lrrc15_raw = eff_features.get("z_lrrc15", eff_features.get("z_LRRC15"))
+    z_lrrc15_val = (
+        _require_finite_float(z_lrrc15_raw, "z_lrrc15") if z_lrrc15_raw is not None else None
+    )
+
+    trial_menu_raw = eff_features.get("trial_menu")
+    if trial_menu_raw is None:
+        use_expanded_menu = False
+        resolved_trial_menu = "legacy_8" if norm_domain == "crc" else norm_domain
+    else:
+        if not isinstance(trial_menu_raw, str) or trial_menu_raw.strip().lower() not in {
+            "legacy",
+            "legacy_8",
+            "expanded",
+            "expanded_12",
+            "full",
+        }:
+            raise Pathway8DRankerInputError(
+                ["trial_menu"],
+                detail=(
+                    f"Invalid trial_menu={trial_menu_raw!r}; expected 'legacy_8' or "
+                    "'expanded'/'full'/'expanded_12'."
+                ),
+            )
+        use_expanded_menu = bool(
+            norm_domain == "crc"
+            and trial_menu_raw.strip().lower() in {"expanded", "expanded_12", "full"}
+        )
+        resolved_trial_menu = "expanded_12" if use_expanded_menu else "legacy_8"
+
     # Resolve patient_vector and trial registry per domain
     if norm_domain == "crc":
-        registry: Mapping[str, tuple[float, ...]] = CRC_TRIAL_VECTORS_8D
+        registry: Mapping[str, tuple[float, ...]] = (
+            CRC_EXPANDED_TRIAL_VECTORS_8D if use_expanded_menu else CRC_TRIAL_VECTORS_8D
+        )
         axes = AXES_8D
         if has_direct_vec:
             p_vec = _validate_patient_vector(raw_vec, "crc")
@@ -1797,6 +2093,17 @@ def score_pathway_8d_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         d1_trafficking=d1_val,
         apm_intact=apm_intact,
         b2m_truncating_lof=b2m_lof,
+        cms_label=cms_label,
+        fap_high=fap_high,
+        lrrc15_high=lrrc15_high,
+        z_fap=z_fap_val,
+        z_tgfb1=z_tgfb1_val,
+        z_lrrc15=z_lrrc15_val,
+        p_ddr=float(p_vec[0]) if len(p_vec) >= 1 else None,
+        p_io=float(p_vec[5]) if len(p_vec) >= 6 else None,
+        p_efflux=float(p_vec[6]) if len(p_vec) >= 7 else None,
+        p_rss=float(p_vec[7]) if len(p_vec) >= 8 else None,
+        expanded_menu=use_expanded_menu,
     )
 
     apply_gate = (
@@ -1815,6 +2122,37 @@ def score_pathway_8d_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         else DEFAULT_ELIGIBILITY
     )
 
+    def _serialize_ranked(
+        items: Sequence[TrialFitResult],
+        reg: Mapping[str, tuple[float, ...]],
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in items:
+            t_vec = reg[item.trial_id]
+            out.append(
+                {
+                    "rank": item.rank,
+                    "trial_id": item.trial_id,
+                    "fit_raw": item.raw_fit,
+                    "raw_fit": item.raw_fit,
+                    "fit_axis_masked": item.axis_masked_fit,
+                    "axis_masked_fit": item.axis_masked_fit,
+                    "fit_gated": item.gated_fit,
+                    "gated_fit": item.gated_fit,
+                    "eligibility": item.eligibility,
+                    "combined_score": item.combined_score,
+                    "trial_gate_G": item.trial_gate_G,
+                    "axis_mask_g": list(item.axis_mask_g),
+                    "norm_t": l2_norm(t_vec),
+                    "contraindicated": item.contraindicated,
+                    "contraindication_reasons": list(item.reasons),
+                    "reasons": list(item.reasons),
+                    "ruo": True,
+                    "contract_status": item.contract_status,
+                }
+            )
+        return out
+
     ranked_results = rank_trials_path_a(
         p_vec,
         registry,
@@ -1823,38 +2161,77 @@ def score_pathway_8d_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         apply_gate=apply_gate,
         use_axis_mask_for_ranking=use_axis_mask,
     )
-
-    rankings_out: list[dict[str, Any]] = []
-    for item in ranked_results:
-        t_vec = registry[item.trial_id]
-        rankings_out.append(
-            {
-                "rank": item.rank,
-                "trial_id": item.trial_id,
-                "fit_raw": item.raw_fit,
-                "raw_fit": item.raw_fit,
-                "fit_axis_masked": item.axis_masked_fit,
-                "axis_masked_fit": item.axis_masked_fit,
-                "fit_gated": item.gated_fit,
-                "gated_fit": item.gated_fit,
-                "eligibility": item.eligibility,
-                "combined_score": item.combined_score,
-                "trial_gate_G": item.trial_gate_G,
-                "axis_mask_g": list(item.axis_mask_g),
-                "norm_t": l2_norm(t_vec),
-                "contraindicated": item.contraindicated,
-                "contraindication_reasons": list(item.reasons),
-                "reasons": list(item.reasons),
-                "ruo": True,
-                "contract_status": item.contract_status,
-            }
-        )
+    rankings_out = _serialize_ranked(ranked_results, registry)
 
     top_gated_trial_id: Optional[str] = (
         rankings_out[0]["trial_id"]
         if rankings_out and rankings_out[0]["fit_gated"] > 0.0
         else None
     )
+
+    expanded_rankings_out: Optional[list[dict[str, Any]]] = None
+    expanded_top_trial_id: Optional[str] = None
+    atr_ddr_secondary_eligible: Optional[bool] = None
+    cms4_bunker_gate: Optional[dict[str, Any]] = None
+    cms4_bunker_warning = False
+
+    if norm_domain == "crc":
+        cms4_bunker_gate = evaluate_cms4_stromal_bunker_co_target_gate(
+            gate2_immune_hot=gate2_hot,
+            p_io=float(p_vec[5]),
+            cms_label=cms_label,
+            fap_high=fap_high,
+            tgfb_barrier_high=tgfb_high,
+            lrrc15_high=lrrc15_high,
+            z_fap=z_fap_val,
+            z_tgfb1=z_tgfb1_val,
+            z_lrrc15=z_lrrc15_val,
+        )
+        cms4_bunker_warning = bool(cms4_bunker_gate["cms4_stromal_bunker_warning"])
+        atr_ddr_secondary_eligible = bool(float(p_vec[0]) >= 0.15)
+        if use_expanded_menu:
+            expanded_rankings_out = rankings_out
+            expanded_top_trial_id = top_gated_trial_id
+        else:
+            ctx_exp = ContraindicationContext(
+                kras_mut=kras_mut,
+                nras_mut=nras_mut,
+                braf_mut=braf_mut,
+                egfr_mut=egfr_mut,
+                pten_null=pten_null,
+                mss=mss,
+                liver_met=liver_met,
+                tgfb_barrier_high=tgfb_high,
+                gate2_immune_hot=gate2_hot,
+                d1_trafficking=d1_val,
+                apm_intact=apm_intact,
+                b2m_truncating_lof=b2m_lof,
+                cms_label=cms_label,
+                fap_high=fap_high,
+                lrrc15_high=lrrc15_high,
+                z_fap=z_fap_val,
+                z_tgfb1=z_tgfb1_val,
+                z_lrrc15=z_lrrc15_val,
+                p_ddr=float(p_vec[0]),
+                p_io=float(p_vec[5]),
+                p_efflux=float(p_vec[6]),
+                p_rss=float(p_vec[7]),
+                expanded_menu=True,
+            )
+            exp_results = rank_trials_path_a(
+                p_vec,
+                CRC_EXPANDED_TRIAL_VECTORS_8D,
+                ctx=ctx_exp,
+                eligibility=eligibility,
+                apply_gate=apply_gate,
+                use_axis_mask_for_ranking=use_axis_mask,
+            )
+            expanded_rankings_out = _serialize_ranked(exp_results, CRC_EXPANDED_TRIAL_VECTORS_8D)
+            expanded_top_trial_id = (
+                expanded_rankings_out[0]["trial_id"]
+                if expanded_rankings_out and expanded_rankings_out[0]["fit_gated"] > 0.0
+                else None
+            )
 
     stc_1010_rank_1 = False
     if norm_domain == "crc":
@@ -1940,6 +2317,7 @@ def score_pathway_8d_case(payload: Mapping[str, Any]) -> dict[str, Any]:
         "model_state": "loaded",
         "domain": norm_domain,
         "mode": norm_mode,
+        "trial_menu": resolved_trial_menu,
         "vector_version": VECTOR_VERSION_7D if len(axes) == 7 else VECTOR_VERSION_8D,
         "axis_order": list(axes),
         "axes": list(axes),
@@ -1958,13 +2336,24 @@ def score_pathway_8d_case(payload: Mapping[str, Any]) -> dict[str, Any]:
             "d1_trafficking": ctx.d1_trafficking,
             "apm_intact": ctx.apm_intact,
             "b2m_truncating_lof": ctx.b2m_truncating_lof,
+            "cms_label": ctx.cms_label,
+            "fap_high": ctx.fap_high,
+            "lrrc15_high": ctx.lrrc15_high,
+            "z_fap": ctx.z_fap,
+            "z_tgfb1": ctx.z_tgfb1,
+            "z_lrrc15": ctx.z_lrrc15,
             "ras_mut": ctx.ras_mut,
             "ras_raf_mut": ctx.ras_raf_mut,
             "triple_wt": ctx.triple_wt,
         },
+        "cms4_stromal_bunker_warning": cms4_bunker_warning,
+        "cms4_stromal_bunker_co_target_gate": cms4_bunker_gate,
+        "atr_ddr_secondary_eligible": atr_ddr_secondary_eligible,
         "top_trial": top_gated_trial_id,
         "recommended_trial_id": top_gated_trial_id,
         "top_gated_trial_id": top_gated_trial_id,
+        "expanded_top_trial": expanded_top_trial_id,
+        "expanded_rankings": expanded_rankings_out,
         "stc_1010_rank_1": stc_1010_rank_1,
         "brm_gbm_two_door_arbiter": brm_gbm_arbiter,
         "rankings": rankings_out,
@@ -1976,7 +2365,9 @@ __all__ = [
     "AXES_7D",
     "AXES_8D",
     "BRM_GBM_STAGE3_CORE_ANTIGENS",
+    "CMS4_STROMAL_BUNKER_CO_TARGET_GATE",
     "CONTRACT_STATUS",
+    "CRC_EXPANDED_TRIAL_VECTORS_8D",
     "CRC_TRIAL_VECTORS_8D",
     "ContraindicationContext",
     "DEFAULT_ELIGIBILITY",
@@ -1992,11 +2383,15 @@ __all__ = [
     "IO_CORE_TRIAL_VECTORS_7D",
     "Pathway8DRankerInputError",
     "RUO_DISCLAIMER_8D",
+    "TCGA_CRC_FAP_Q75_Z",
+    "TCGA_CRC_LRRC15_Q75_Z",
+    "TCGA_CRC_TGFB1_Q75_Z",
     "TrialFitResult",
     "U6_CLOSURE_VERDICT",
     "build_crc_patient_vector_8d",
     "compute_combined_score",
     "evaluate_brm_gbm_two_door_arbiter",
+    "evaluate_cms4_stromal_bunker_co_target_gate",
     "evaluate_contraindication_gate",
     "evaluate_trial_path_a",
     "fit",
