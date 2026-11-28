@@ -49,8 +49,66 @@ class SubgroupContrastBlock:
     source_citation: str = ""
 
 
-def load_all_responder_cohorts() -> dict[str, ResponderCohortBlock]:
-    """Load all on-disk patient/model-level responder cohorts into signed 8D space."""
+_LOCKED_COHORTS_BUNDLE_PATH = (
+    _MOAT_ROOT / "src/oncology_arbiter/arbiter/models/loto_10_cohorts_per_patient_v2.json"
+)
+
+
+def _extract_tar_csv_rows(candidates: Sequence[Path], member_relpath: str) -> list[dict[str, str]]:
+    """Read CSV rows from the first existing tarball, handling both `rel` and `./rel` member names."""
+    norm_rel = member_relpath.lstrip("./")
+    for tar_path in candidates:
+        if not tar_path.is_file():
+            continue
+        with tarfile.open(tar_path) as tf:
+            names = set(tf.getnames())
+            for cand_member in (norm_rel, f"./{norm_rel}", member_relpath):
+                if cand_member in names:
+                    extracted = tf.extractfile(cand_member)
+                    if extracted is not None:
+                        return list(csv.DictReader(io.TextIOWrapper(extracted, encoding="utf-8")))
+    raise FileNotFoundError(
+        f"Member {member_relpath!r} not found in any candidate archive: {[str(c) for c in candidates]}"
+    )
+
+
+def _load_cohorts_from_locked_bundle(bundle_path: Path) -> dict[str, ResponderCohortBlock]:
+    data = json.loads(bundle_path.read_text(encoding="utf-8"))
+    out: dict[str, ResponderCohortBlock] = {}
+    for entry in data["cohorts"]:
+        cid = str(entry["cohort_id"])
+        out[cid] = ResponderCohortBlock(
+            cohort_id=cid,
+            trial_or_regimen=str(entry["trial_or_regimen"]),
+            moa_vec=np.asarray(entry["moa_vec_15d"], dtype=float),
+            P=np.asarray(entry["P_8d"], dtype=float),
+            y=np.asarray(entry["y"], dtype=int),
+            sample_ids=[str(s) for s in entry["sample_ids"]],
+            weight=float(entry["weight"]),
+            description=str(entry["description"]),
+        )
+    return out
+
+
+def load_all_responder_cohorts(*, prefer_raw_sources: bool = True) -> dict[str, ResponderCohortBlock]:
+    """Load all on-disk patient/model-level responder cohorts into signed 8D space.
+
+    When raw upstream tarballs/sibling repos are present and ``prefer_raw_sources=True``,
+    rebuilds every cohort directly from raw CSV/JSON tables; otherwise falls back to the
+    checked-in 1,292-row per-patient bundle ``loto_10_cohorts_per_patient_v2.json``.
+    """
+    if not prefer_raw_sources and _LOCKED_COHORTS_BUNDLE_PATH.is_file():
+        return _load_cohorts_from_locked_bundle(_LOCKED_COHORTS_BUNDLE_PATH)
+    try:
+        return _load_all_responder_cohorts_from_raw()
+    except FileNotFoundError:
+        if _LOCKED_COHORTS_BUNDLE_PATH.is_file():
+            return _load_cohorts_from_locked_bundle(_LOCKED_COHORTS_BUNDLE_PATH)
+        raise
+
+
+def _load_all_responder_cohorts_from_raw() -> dict[str, ResponderCohortBlock]:
+    """Rebuild all 10 responder cohorts directly from raw upstream CSV/JSON/tarball tables."""
     cohorts: dict[str, ResponderCohortBlock] = {}
 
     # 1 & 2 & 4: Gide (n=41), Riaz (n=55), Deng GSE151511 (n=23) from zeta_immunotherapy_external_validation_v3.json
@@ -174,15 +232,19 @@ def load_all_responder_cohorts() -> dict[str, ResponderCohortBlock]:
     )
 
     # 3: GSE290722 CAR-T in vivo blood baseline28 (n=28: 13 LtR, 15 R/NR)
-    imm_tar_path = Path("/Users/fahadkiani/Downloads/MASTER_IMMUNOTHERAPY_V2_TO_V12.tar.gz")
+    imm_tar_candidates = [
+        Path("/Users/fahadkiani/Downloads/MASTER_IMMUNOTHERAPY_V2_TO_V12.tar.gz"),
+    ]
     cart_contract = json.loads(
         (_MOAT_ROOT / "src/oncology_arbiter/immunotherapy/contracts/cart_hobit_gnly_clinical_contract_v1.json").read_text()
     )
     prep_mean = cart_contract["preprocessing"]["mean"]
     prep_scale = cart_contract["preprocessing"]["scale"]
     coefs_std = cart_contract["coefficients_standardized"]
-    with tarfile.open(imm_tar_path) as tf:
-        cf_rows = list(csv.DictReader(io.TextIOWrapper(tf.extractfile("cart_cd8_tem_singlecell_v7/tables/cohort_features.csv"))))
+    cf_rows = _extract_tar_csv_rows(
+        imm_tar_candidates,
+        "cart_cd8_tem_singlecell_v7/tables/cohort_features.csv",
+    )
     bl28 = [r for r in cf_rows if r.get("cohort") == "baseline28"]
     P_290722 = []
     y_290722 = []
@@ -277,14 +339,19 @@ def load_all_responder_cohorts() -> dict[str, ResponderCohortBlock]:
     )
 
     # 6: GDSC2/CTRPv2/PRISM Door 2 Senolytic Pharmacology (n=45 ovarian models)
-    ov_tar_path = Path("/Users/fahadkiani/Downloads/MASTER_OVARIAN_HIBERNATION_V1_TO_V9_FINAL.tar.gz")
-    with tarfile.open(ov_tar_path) as tf_ov:
-        r45 = list(csv.DictReader(io.TextIOWrapper(tf_ov.extractfile(
-            "ovarian_hibernation_v9_subtype2A_2B_and_dose_response_lock/reference_45_donor_models.csv"
-        ))))
-        comp_rows = list(csv.DictReader(io.TextIOWrapper(tf_ov.extractfile(
-            "ovarian_hibernation_v8_consensus_and_mTORC2_unlock/two_drug_composite_donors.csv"
-        ))))
+    ov_tar_candidates = [
+        Path("/Users/fahadkiani/Downloads/MASTER_OVARIAN_HIBERNATION_V1_TO_V14.tar.gz"),
+        Path("/Users/fahadkiani/Downloads/MASTER_OVARIAN_HIBERNATION_V1_TO_V12_FINAL.tar.gz"),
+        Path("/Users/fahadkiani/Downloads/MASTER_OVARIAN_HIBERNATION_V1_TO_V9_FINAL.tar.gz"),
+    ]
+    r45 = _extract_tar_csv_rows(
+        ov_tar_candidates,
+        "ovarian_hibernation_v9_subtype2A_2B_and_dose_response_lock/reference_45_donor_models.csv",
+    )
+    comp_rows = _extract_tar_csv_rows(
+        ov_tar_candidates,
+        "ovarian_hibernation_v8_consensus_and_mTORC2_unlock/two_drug_composite_donors.csv",
+    )
     s45_map = {r["PatientID"]: r for r in r45}
     dn_sub = [r for r in comp_rows if r["composite"] == "dasatinib+navitoclax"]
     P_door2_45 = []
